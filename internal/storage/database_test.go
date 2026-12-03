@@ -235,12 +235,13 @@ func TestBulkInsertDuplicateRollbackAndEmpty(t *testing.T) {
 		{BlogID: blog.ID, Title: "Dup", URL: "https://example.com/dup"},
 		{BlogID: blog.ID, Title: "Dup2", URL: "https://example.com/dup"},
 	}
-	_, err = db.AddArticlesBulk(ctx, dupArticles)
-	require.Error(t, err, "expected bulk insert to fail on duplicate url")
+	inserted, err := db.AddArticlesBulk(ctx, dupArticles)
+	require.NoError(t, err, "expected bulk insert to ignore duplicate url instead of aborting")
+	require.Equal(t, 1, inserted, "expected 1 non-duplicate inserted")
 
 	articles, err := db.ListArticles(ctx, false, nil, nil, nil, nil)
 	require.NoError(t, err, "list articles")
-	require.Len(t, articles, 1, "expected rollback on duplicate")
+	require.Len(t, articles, 2, "expected existing + 1 deduplicated article")
 }
 
 func TestLookupHelpers(t *testing.T) {

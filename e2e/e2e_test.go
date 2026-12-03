@@ -552,7 +552,7 @@ func TestScanPartialFailure(t *testing.T) {
 			assert.Contains(t, stdout, "Source: RSS")
 			assert.Contains(t, stdout, "bad-blog")
 			assert.Contains(t, stdout, "Error: failed to fetch feed: status 500")
-			assert.Contains(t, stdout, "2 blog(s): 1 succeeded, 1 failed")
+			assert.Contains(t, stdout, "2 blog(s) (scanned 2 of 2 eligible, 0 skipped): 1 succeeded, 1 failed")
 			assert.Contains(t, stdout, "Found 3 new article(s) total!")
 		})
 	}

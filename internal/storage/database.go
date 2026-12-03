@@ -260,6 +260,7 @@ func (db *Database) AddArticlesBulk(ctx context.Context, articles []model.Articl
 	}
 
 	insert := sq.Insert("articles").
+		Options("OR IGNORE").
 		Columns("blog_id", "title", "url", "published_date", "discovered_date", "is_read", "categories")
 	for _, article := range articles {
 		cats, err := categoriesToJSON(article.Categories)
@@ -280,7 +281,7 @@ func (db *Database) AddArticlesBulk(ctx context.Context, articles []model.Articl
 		)
 	}
 
-	_, err = insert.RunWith(tx).ExecContext(ctx)
+	res, err := insert.RunWith(tx).ExecContext(ctx)
 	if err != nil {
 		if rerr := tx.Rollback(); rerr != nil {
 			fmt.Fprintf(os.Stderr, "rollback: %v\n", rerr)
@@ -291,7 +292,11 @@ func (db *Database) AddArticlesBulk(ctx context.Context, articles []model.Articl
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	return len(articles), nil
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return len(articles), nil
+	}
+	return int(affected), nil
 }
 
 func (db *Database) GetArticle(ctx context.Context, id int64) (*model.Article, error) {

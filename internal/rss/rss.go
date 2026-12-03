@@ -45,6 +45,7 @@ func (f *Fetcher) ParseFeed(ctx context.Context, feedURL string) ([]FeedArticle,
 	if err != nil {
 		return nil, FeedParseError{Message: fmt.Sprintf("failed to create request: %v", err)}
 	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; BlogWatcher/0.2; +https://estateaigents.com)")
 	response, err := f.client.Do(req)
 	if err != nil {
 		return nil, FeedParseError{Message: fmt.Sprintf("failed to fetch feed: %v", err)}
@@ -85,11 +86,12 @@ func (f *Fetcher) ParseFeed(ctx context.Context, feedURL string) ([]FeedArticle,
 func (f *Fetcher) DiscoverFeedURL(ctx context.Context, blogURL string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, blogURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("discover feed: %w", err)
+		return "", FeedParseError{Message: fmt.Sprintf("discover feed: %v", err)}
 	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; BlogWatcher/0.2; +https://estateaigents.com)")
 	response, err := f.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("discover feed: %w", err)
+		return "", FeedParseError{Message: fmt.Sprintf("discover feed: %v", err)}
 	}
 	defer func() {
 		if err := response.Body.Close(); err != nil {
@@ -116,12 +118,12 @@ func (f *Fetcher) DiscoverFeedURL(ctx context.Context, blogURL string) (string, 
 
 	base, err := url.Parse(blogURL)
 	if err != nil {
-		return "", fmt.Errorf("discover feed: %w", err)
+		return "", FeedParseError{Message: fmt.Sprintf("discover feed: %v", err)}
 	}
 
 	doc, err := goquery.NewDocumentFromReader(response.Body)
 	if err != nil {
-		return "", fmt.Errorf("discover feed: parse HTML: %w", err)
+		return "", FeedParseError{Message: fmt.Sprintf("discover feed: parse HTML: %v", err)}
 	}
 
 	feedTypes := []string{
@@ -181,6 +183,7 @@ func (f *Fetcher) isValidFeed(ctx context.Context, feedURL string) (bool, error)
 	if err != nil {
 		return false, err
 	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; BlogWatcher/0.2; +https://estateaigents.com)")
 	response, err := f.client.Do(req)
 	if err != nil {
 		return false, err

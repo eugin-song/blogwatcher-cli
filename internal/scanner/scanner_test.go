@@ -412,6 +412,76 @@ func TestScanAllBlogsPropagatesContextCancellationConcurrent(t *testing.T) {
 	require.ErrorIs(t, scanErr, context.Canceled)
 }
 
+func TestScanAllBlogsResilientToTimeoutAndDuplicateURLs(t *testing.T) {
+	ctx := context.Background()
+
+	dupFeed := `<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0"><channel><title>Dup Feed</title>
+<item><title>Item 1</title><link>https://dup.example.com/same</link></item>
+<item><title>Item 2</title><link>https://dup.example.com/same</link></item>
+</channel></rss>`
+
+	healthyFeed := `<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0"><channel><title>Blanket Feed</title>
+<item><title>Blanket Post</title><link>https://blanket.example.com/1</link></item>
+</channel></rss>`
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/timeout", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.WriteHeader(http.StatusGatewayTimeout)
+	})
+	mux.HandleFunc("/dup/feed", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(dupFeed))
+	})
+	mux.HandleFunc("/healthy/feed", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(healthyFeed))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	db := openTestDB(t)
+	defer func() { require.NoError(t, db.Close()) }()
+
+	// (a) unreachable/timeout blog (with no feed_url so it enters DiscoverFeedURL and times out)
+	b1, err := db.AddBlog(ctx, model.Blog{Name: "1-timeout-blog", URL: server.URL + "/timeout"})
+	require.NoError(t, err)
+	// (b) blog with duplicate article URLs in batch + cross-blog duplicate collision
+	b2, err := db.AddBlog(ctx, model.Blog{Name: "2-dup-blog", URL: "https://dup1.example.com", FeedURL: server.URL + "/dup/feed"})
+	require.NoError(t, err)
+	b3, err := db.AddBlog(ctx, model.Blog{Name: "3-dup-collision-blog", URL: "https://dup2.example.com", FeedURL: server.URL + "/dup/feed"})
+	require.NoError(t, err)
+	// (c) healthy blog ordered after both
+	b4, err := db.AddBlog(ctx, model.Blog{Name: "4-healthy-after", URL: "https://blanket.example.com", FeedURL: server.URL + "/healthy/feed"})
+	require.NoError(t, err)
+
+	fastClient := &http.Client{Timeout: 50 * time.Millisecond}
+	sc := NewScanner(rss.NewFetcher(fastClient), scraper.NewScraper(fastClient))
+
+	results, scanErr := sc.ScanAllBlogs(ctx, db, 2)
+	require.NoError(t, scanErr, "scan must not abort on per-blog timeout or duplicate URLs")
+	require.Len(t, results, 4)
+
+	require.NotEmpty(t, results[0].Error, "timeout blog should record error")
+	require.Empty(t, results[1].Error)
+	require.Empty(t, results[2].Error)
+	require.Empty(t, results[3].Error)
+	require.Equal(t, 1, results[3].NewArticles, "healthy blog ordered after failures must ingest")
+
+	// Verify DB state: b1 not scanned, b2/b3/b4 have last_scanned set, b4 has articles
+	b1After, err := db.GetBlog(ctx, b1.ID)
+	require.NoError(t, err)
+	require.Nil(t, b1After.LastScanned)
+	for _, id := range []int64{b2.ID, b3.ID, b4.ID} {
+		bAfter, err := db.GetBlog(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, bAfter.LastScanned, "blog %d must update last_scanned", id)
+	}
+	b4Articles, err := db.ListArticles(ctx, false, &b4.ID, nil, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, b4Articles, 1)
+}
+
 func ptrTime(value time.Time) *time.Time {
 	return &value
 }
