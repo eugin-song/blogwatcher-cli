@@ -2,7 +2,6 @@ package scanner
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -31,8 +30,9 @@ type ScanResult struct {
 
 // Scanner orchestrates blog scanning using a Fetcher and Scraper.
 type Scanner struct {
-	fetcher *rss.Fetcher
-	scraper *scraper.Scraper
+	fetcher    *rss.Fetcher
+	scraper    *scraper.Scraper
+	NoDiscover bool
 }
 
 // NewScanner creates a Scanner with the given fetcher and scraper.
@@ -41,19 +41,15 @@ func NewScanner(fetcher *rss.Fetcher, scraper *scraper.Scraper) *Scanner {
 }
 
 // isFatalScanError returns true for errors that should abort the entire scan
-// (context cancellation, DB errors) rather than being recorded as per-blog failures.
-func isFatalScanError(err error) bool {
+// (outer context cancellation) rather than being recorded as per-blog failures.
+func isFatalScanError(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if ctx.Err() != nil {
 		return true
 	}
-	// Feed/scrape errors are recoverable — everything else (DB errors) is fatal.
-	if rss.IsFeedError(err) || scraper.IsScrapeError(err) {
-		return false
-	}
-	return true
+	return false
 }
 
 // retryHTTP retries a transient HTTP operation with exponential backoff.
@@ -74,7 +70,7 @@ func (s *Scanner) ScanBlog(ctx context.Context, db *storage.Database, blog model
 	)
 
 	feedURL := blog.FeedURL
-	if feedURL == "" {
+	if feedURL == "" && !s.NoDiscover {
 		discovered, err := retryHTTP(ctx, func() (string, error) {
 			return s.fetcher.DiscoverFeedURL(ctx, blog.URL)
 		})
@@ -124,6 +120,10 @@ func (s *Scanner) ScanBlog(ctx context.Context, db *storage.Database, blog model
 		}
 		articles = convertScrapedArticles(blog.ID, scrapedArticles)
 		source = "scraper"
+	}
+
+	if feedURL == "" && blog.ScrapeSelector == "" {
+		return ScanResult{BlogName: blog.Name, Source: "none"}, nil
 	}
 
 	seenURLs := make(map[string]struct{})
@@ -187,7 +187,7 @@ func (s *Scanner) ScanAllBlogs(ctx context.Context, db *storage.Database, worker
 		for _, blog := range blogs {
 			result, scanErr := s.ScanBlog(ctx, db, blog)
 			if scanErr != nil {
-				if isFatalScanError(scanErr) {
+				if isFatalScanError(ctx, scanErr) {
 					return nil, fmt.Errorf("scan %s: %w", blog.Name, scanErr)
 				}
 				result.BlogName = blog.Name
@@ -221,7 +221,7 @@ func (s *Scanner) ScanAllBlogs(ctx context.Context, db *storage.Database, worker
 			for item := range jobs {
 				result, scanErr := s.ScanBlog(gctx, workerDB, item.Blog)
 				if scanErr != nil {
-					if isFatalScanError(scanErr) {
+					if isFatalScanError(gctx, scanErr) {
 						return fmt.Errorf("scan %s: %w", item.Blog.Name, scanErr)
 					}
 					result.BlogName = item.Blog.Name

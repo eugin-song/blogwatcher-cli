@@ -39,9 +39,9 @@ func withDatabase(cmd *cobra.Command, fn func(db *storage.Database) error) error
 
 func newHTTPClient() *http.Client {
 	if viper.GetBool("unsafe-client") {
-		return httpclient.UnSafe(httpclient.WithTimeout(httpTimeout))
+		return httpclient.UnSafe(httpclient.WithTimeout(httpTimeout), httpclient.WithFollowRedirect(true))
 	}
-	return httpclient.Safe(httpclient.WithTimeout(httpTimeout))
+	return httpclient.Safe(httpclient.WithTimeout(httpTimeout), httpclient.WithFollowRedirect(true))
 }
 
 func newAddCommand() *cobra.Command {
@@ -142,10 +142,12 @@ func newScanCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			silent := viper.GetBool("silent")
 			workers := viper.GetInt("workers")
+			noDiscover := viper.GetBool("no-discover")
 
 			return withDatabase(cmd, func(db *storage.Database) error {
 				client := newHTTPClient()
 				sc := scanner.NewScanner(rss.NewFetcher(client), scraper.NewScraper(client))
+				sc.NoDiscover = noDiscover
 
 				if len(args) == 1 {
 					result, err := sc.ScanBlogByName(cmd.Context(), db, args[0])
@@ -178,21 +180,25 @@ func newScanCommand() *cobra.Command {
 					}
 					totalNew := 0
 					failed := 0
+					skipped := 0
 					for _, result := range results {
 						if !silent {
 							printScanResult(result)
 						}
 						if result.Error != "" {
 							failed++
+						} else if result.Source == "none" {
+							skipped++
 						} else {
 							totalNew += result.NewArticles
 						}
 					}
+					eligible := len(results) - skipped
 					if !silent {
 						fmt.Println()
-						succeeded := len(results) - failed
-						if failed > 0 {
-							cprintf([]color.Attribute{color.FgYellow}, "Scanned %d blog(s): %d succeeded, %d failed\n", len(results), succeeded, failed)
+						succeeded := eligible - failed
+						if failed > 0 || noDiscover {
+							cprintf([]color.Attribute{color.FgYellow}, "Scanned %d blog(s) (scanned %d of %d eligible, %d skipped): %d succeeded, %d failed\n", len(results), eligible, eligible, skipped, succeeded, failed)
 						}
 						if totalNew > 0 {
 							cprintf([]color.Attribute{color.FgGreen, color.Bold}, "Found %d new article(s) total!\n", totalNew)
@@ -218,6 +224,7 @@ func newScanCommand() *cobra.Command {
 	}
 	cmd.Flags().BoolP("silent", "s", false, "Only output 'scan done' when complete")
 	cmd.Flags().IntP("workers", "w", 8, "Number of concurrent workers when scanning all blogs")
+	cmd.Flags().Bool("no-discover", false, "Skip blogs with empty feed_url and scrape_selector without attempting live discovery")
 	return cmd
 }
 
